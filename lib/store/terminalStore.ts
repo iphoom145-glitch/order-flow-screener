@@ -96,6 +96,8 @@ export interface TerminalActions {
   finalizeCandle: (candle: FootprintCandle) => void;
   /** Replace the last finalized candle (a late print from a slower venue amended it). */
   amendLastCandle: (candle: FootprintCandle) => void;
+  /** Replace the finished candles (recorded history merged in by the manager). */
+  setCandles: (candles: FootprintCandle[]) => void;
   updateConnection: (conn: VenueConnection) => void;
   applyMarketDataBatch: (batch: MarketDataBatch) => void;
   setCrosshair: (time: number | null, price: number | null) => void;
@@ -133,7 +135,7 @@ export interface MarketDataBatch {
 }
 
 export const MAX_FLOW_BARS = 7200; // two hours of 1-second bars
-const MAX_CANDLES = 500;
+export const MAX_CANDLES = 500;
 const MAX_OBI_POINTS = 600;
 export const MAX_LIQUIDATIONS = 5000;
 export const MAX_OI_POINTS = 7200; // two hours of 1-second samples
@@ -266,6 +268,8 @@ export const createTerminalStore = () => {
           if (!last || last.openTime !== candle.openTime) return {};
           return { candles: [...s.candles.slice(0, -1), { ...candle, complete: true }] };
         }),
+
+      setCandles: (candles) => set({ candles: candles.slice(-MAX_CANDLES) }),
 
       updateConnection: (conn) =>
         set((s) => ({ connections: { ...s.connections, [conn.venue]: conn } })),

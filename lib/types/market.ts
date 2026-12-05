@@ -308,7 +308,7 @@ export interface AggregatedOrderBook {
 // ----------------------------------------------------------
 // Tool Profile Layout
 // ----------------------------------------------------------
-export type ToolProfile = "order-flow" | "liquidity" | "volatility";
+export type ToolProfile = "order-flow" | "liquidity" | "volatility" | "liquidation-map" | "dashboard";
 
 
 export interface PanelVisibility {

@@ -25,7 +25,8 @@ import {
   resolveTickSize,
 } from "@/lib/engine/analytics";
 import { aggregateDerivatives, mergeDerivatives } from "@/lib/engine/derivatives";
-import type { MarketDataBatch, TerminalStore } from "@/lib/store/terminalStore";
+import { mergeEarlierPart } from "@/lib/history/candleHistory";
+import { MAX_CANDLES, type MarketDataBatch, type TerminalStore } from "@/lib/store/terminalStore";
 import type { StoreApi } from "zustand";
 import type {
   Venue,
@@ -70,6 +71,8 @@ const BIG_TRADE_WARMUP_TRADES = 50;
 const ICEBERG_MIN_PRINT_RATIO = 10;
 /** Executed prints kept for export (the visible tape keeps only 500). */
 export const TAPE_LOG_SIZE = 20_000;
+/** Venues connect one after another: a candle that opened this soon after the first print was not seen in full. */
+const CONNECT_GRACE_MS = 15_000;
 
 /** Receives every normalized event the manager accepts (used by the recorder). */
 export interface MarketEventSink {
@@ -110,6 +113,37 @@ export interface ReplayConfig {
   selectedVenues: Venue[];
 }
 
+/** What the page shows, for matching recorded candles to it (see lib/history). */
+export interface HistoryView {
+  symbol: string;
+  venue: VenueSelection;
+  venues: Venue[];
+  marketType: MarketType;
+  timeframe: Timeframe;
+  tick: number;
+  /** Exchange time of the first print since the page subscribed. */
+  firstTradeAt: number;
+}
+
+/** A finished candle recorded elsewhere; `full` when every minute of it was recorded. */
+export interface RecordedCandle {
+  candle: FootprintCandle;
+  full: boolean;
+}
+
+function sameView(a: HistoryView, b: HistoryView): boolean {
+  return (
+    a.symbol === b.symbol &&
+    a.venue === b.venue &&
+    a.marketType === b.marketType &&
+    a.timeframe === b.timeframe &&
+    a.tick === b.tick &&
+    a.firstTradeAt === b.firstTradeAt &&
+    a.venues.length === b.venues.length &&
+    a.venues.every((venue, i) => venue === b.venues[i])
+  );
+}
+
 export class MarketDataManager {
   private readonly store: StoreApi<TerminalStore>;
   private adapters = new Map<Venue, BaseExchangeAdapter>();
@@ -135,6 +169,10 @@ export class MarketDataManager {
   private previousCandleRef: FootprintCandle | null = null; // last finalized candle, for late prints
   private allLevels: FootprintLevel[] = []; // rolling window for level z-score
   private cumulativeDelta = 0; // delta of all finalized candles
+  private firstTradeAt = 0; // exchange time of the first print since subscribing
+  private openSeeded = false; // recorded minutes were added to the open candle
+  private pausedAt = 0; // wall time the feed was paused (hidden tab), 0 when running
+  private pauseGaps: { from: number; to: number }[] = []; // when the paused feed missed prints
 
   // Flow bars & session
   private liveBar: FlowBar | null = null;
@@ -146,6 +184,9 @@ export class MarketDataManager {
   private pendingTrades: NormalizedTrade[] = [];
   private pendingOrderBook: NormalizedOrderBook | null = null;
   private pendingAggregatedBook: ReturnType<typeof aggregateBooks> = null;
+  /** A venue's book changed since the merged book was last built (see mergeBooks). */
+  private booksDirty = false;
+  private lastBookTimestamp = 0;
   private pendingConnections = new Map<Venue, VenueConnection>();
   private pendingCandle: FootprintCandle | null = null;
   private profileDirty = false;
@@ -275,6 +316,8 @@ export class MarketDataManager {
     const openInterest = this.currentMarketType === "perpetual" ? this.sampleOpenInterest(now) : null;
     const sides: DepthSide[] = [];
     for (const [venue, book] of this.books) sides.push(this.adapters.get(venue)?.depthSides?.() ?? bookSides(book));
+    // The merged book and its mid are built lazily (mergeBooks); bring them up to date first.
+    this.mergeBooks();
     const mid = this.lastMid || this.lastPrice;
     this.surfaces.sample(now, {
       sides,
@@ -302,6 +345,94 @@ export class MarketDataManager {
   /** Exchange-time "now" for detectors that compare against trade timestamps. */
   private trackTime(): number {
     return this.session ? Math.max(this.clock(), this.session.startTime) : this.clock();
+  }
+
+  // ─── Recorded history ──────────────────────────────────────────
+  /** The live view, once its first print has set the price step; null while replaying. */
+  historyView(): HistoryView | null {
+    if (this.replaying || !this.tickResolved || !this.currentVenue || !this.currentCandleRef) return null;
+    return {
+      symbol: this.currentSymbol,
+      venue: this.currentVenue,
+      venues: [...this.currentSelectedVenues],
+      marketType: this.currentMarketType,
+      timeframe: this.currentTimeframe,
+      tick: this.currentTickSize,
+      firstTradeAt: this.firstTradeAt,
+    };
+  }
+
+  /** The page took every print of `candle`: it was connected and not paused for all of it. */
+  private seenInFull(candle: FootprintCandle): boolean {
+    if (!this.firstTradeAt || candle.openTime < this.firstTradeAt + CONNECT_GRACE_MS) return false;
+    return !this.pauseGaps.some((gap) => gap.from <= candle.closeTime && gap.to >= candle.openTime);
+  }
+
+  /**
+   * Merges finished candles recorded elsewhere (see lib/history) into the
+   * chart. A recorded candle fills a gap, and replaces the page's own copy
+   * when the page did not see that candle in full (it joined late or was
+   * paused) and the record is complete. The open candle stays live: `open`,
+   * the recorded minutes of it from before the page's first print, is added
+   * to it once. CVD is counted again from the oldest candle. Returns whether
+   * anything changed.
+   */
+  applyHistory(view: HistoryView, closed: RecordedCandle[], open: FootprintCandle | null = null): boolean {
+    const current = this.historyView();
+    if (!current || !sameView(current, view)) return false;
+    const live = this.currentCandleRef!;
+    const own = this.store.getState().candles;
+    const byTime = new Map(own.map((candle) => [candle.openTime, candle]));
+    const recorded: FootprintCandle[] = [];
+    for (const { candle, full } of closed) {
+      if (candle.openTime >= live.openTime) continue;
+      const mine = byTime.get(candle.openTime);
+      if (mine && (!full || this.seenInFull(mine))) continue;
+      const copy = { ...candle, complete: true };
+      byTime.set(candle.openTime, copy);
+      recorded.push(copy);
+    }
+    let merged = false;
+    if (open && !this.openSeeded) {
+      this.openSeeded = true;
+      if (open.openTime === live.openTime && open.tradeCount > 0) {
+        mergeEarlierPart(live, open, this.currentImbalanceThreshold);
+        merged = true;
+      }
+    }
+    if (!recorded.length && !merged) return false;
+
+    if (recorded.length) {
+      const window = [...recorded.flatMap((candle) => [...candle.levels.values()]), ...this.allLevels].slice(-3000);
+      for (const candle of recorded) applyZScores(candle, window);
+      this.allLevels = window;
+    }
+
+    let cvd = 0;
+    const candles = [...byTime.values()]
+      .sort((a, b) => a.openTime - b.openTime)
+      .slice(-MAX_CANDLES)
+      .map((candle) => {
+        cvd += candle.delta;
+        return candle.cumulativeDelta === cvd ? candle : { ...candle, cumulativeDelta: cvd };
+      });
+    // Late prints amend only the page's own copy of the newest candle; once
+    // that copy is replaced or no longer newest, a late print for it would
+    // land on a recorded candle that already counts it.
+    const previous = this.previousCandleRef;
+    if (
+      previous &&
+      (recorded.some((candle) => candle.openTime === previous.openTime) || candles[candles.length - 1]?.openTime !== previous.openTime)
+    ) {
+      this.previousCandleRef = null;
+    }
+    this.cumulativeDelta = cvd;
+    live.cumulativeDelta = cvd + live.delta;
+    this.store.getState().setCandles(candles);
+    this.pendingCandle = { ...live };
+    this.profileDirty = true;
+    this.scheduleFlush();
+    return true;
   }
 
   // ─── Recording ─────────────────────────────────────────────────
@@ -446,6 +577,8 @@ export class MarketDataManager {
     this.pendingTrades = [];
     this.pendingOrderBook = null;
     this.pendingAggregatedBook = null;
+    this.booksDirty = false;
+    this.lastBookTimestamp = 0;
     this.pendingCandle = null;
     this.profileDirty = false;
     this.pendingTicker = null;
@@ -496,6 +629,10 @@ export class MarketDataManager {
     this.previousCandleRef = null;
     this.allLevels = [];
     this.cumulativeDelta = 0;
+    this.firstTradeAt = 0;
+    this.openSeeded = false;
+    this.pauseGaps = [];
+    if (this.pausedAt) this.pausedAt = Date.now();
     this.liveBar = null;
     this.sessionCvd = 0;
     this.session = null;
@@ -510,6 +647,7 @@ export class MarketDataManager {
     this.lastMessageAt.set(trade.venue, Date.now());
     if (this.paused && !this.replaying) return;
     if (!Number.isFinite(trade.price) || trade.price <= 0) return;
+    if (!this.firstTradeAt) this.firstTradeAt = trade.timestamp;
     this.recorder?.trade(trade, this.clock());
     if (this.observers.size) this.observe((o) => o.trade?.(trade));
     const store = this.store.getState();
@@ -682,24 +820,36 @@ export class MarketDataManager {
 
     this.books.set(book.venue, book);
     this.icebergs.onBook(book);
-    const aggregate = aggregateBooks(this.books);
-    if (!aggregate) return;
-    const { bidVolume, askVolume } = computeBandObi(this.books, aggregate);
-
-    this.pendingOBI = {
-      timestamp: book.timestamp,
-      value: computeOBI(bidVolume, askVolume),
-      bidVolume,
-      askVolume,
-    };
+    // The merged book, its OBI and the mid are read only when the next batch
+    // goes out and by the once-a-second depth sample, so they are built then
+    // (mergeBooks), from each venue's latest book: the same result as building
+    // them here, without doing it for every update (Kraken Futures alone sends
+    // ~900 a second, one level each).
+    this.booksDirty = true;
+    this.lastBookTimestamp = book.timestamp;
     // The single-venue book always tracks the primary venue so it doesn't
     // jump between exchanges when several are subscribed.
     if (book.venue === this.primaryVenue || !this.primaryVenue) {
       this.pendingOrderBook = book;
     }
+    this.scheduleFlush();
+  }
+
+  /** Build the merged book, its OBI and the mid from each venue's latest book, if one changed. */
+  private mergeBooks(): void {
+    if (!this.booksDirty) return;
+    this.booksDirty = false;
+    const aggregate = aggregateBooks(this.books);
+    if (!aggregate) return;
+    const { bidVolume, askVolume } = computeBandObi(this.books, aggregate);
+    this.pendingOBI = {
+      timestamp: this.lastBookTimestamp,
+      value: computeOBI(bidVolume, askVolume),
+      bidVolume,
+      askVolume,
+    };
     this.pendingAggregatedBook = aggregate;
     if (aggregate.midPrice > 0) this.lastMid = aggregate.midPrice;
-    this.scheduleFlush();
   }
 
   private onLiquidation(liquidation: NormalizedLiquidation): void {
@@ -760,10 +910,16 @@ export class MarketDataManager {
   }
 
   pause(): void {
+    if (!this.paused) this.pausedAt = Date.now();
     this.paused = true;
   }
 
   resume(): void {
+    if (this.paused && this.pausedAt) {
+      this.pauseGaps.push({ from: this.pausedAt, to: Date.now() });
+      if (this.pauseGaps.length > 100) this.pauseGaps.shift();
+    }
+    this.pausedAt = 0;
     this.paused = false;
     this.scheduleFlush();
   }
@@ -777,6 +933,7 @@ export class MarketDataManager {
   }
 
   private flush(): void {
+    this.mergeBooks();
     const store = this.store.getState();
     const volumeProfile =
       this.profileDirty && this.currentCandleRef

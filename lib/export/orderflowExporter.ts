@@ -34,6 +34,7 @@ import {
   stackedImbalanceEvent,
   utcDate,
   type LevelSet,
+  type MinuteBucket,
   type OrderflowSnapshot,
   type SavedFlow,
   type SnapshotEvent,
@@ -325,6 +326,22 @@ export class OrderflowExporter {
     );
     if (minutes) this.restored = { minutes, savedAt: typeof saved.savedAt === "number" ? saved.savedAt : now };
     return minutes;
+  }
+
+  // ─── Research archive (lib/export/minuteArchive.ts) ───────────
+  /** The recorded minute that opened at `start`, if any. */
+  flowMinute(start: number): MinuteBucket | undefined {
+    return this.flow.get(start);
+  }
+
+  /** Start of the first minute the feed was live, restored history included. */
+  get flowCoveredSince(): number | null {
+    return this.flow.coveredSince;
+  }
+
+  /** Prints of at least this much count as big prints. */
+  get bigPrintUSD(): number {
+    return this.flow.bigPrintUsd;
   }
 
   private notes(fromDashboard: boolean, own: TerminalStore): string[] {

@@ -15,7 +15,9 @@ export type GridPanelId =
   | "liquidations"
   | "venues"
   | "volatility"
-  | "depthOfMarket";
+  | "depthOfMarket"
+  | "liquidationMap"
+  | "dashboard";
 
 export interface GridItem {
   i: GridPanelId;
@@ -51,6 +53,8 @@ export const GRID_PANELS: readonly GridPanelSpec[] = [
   { id: "venues", label: "Venues", hint: "Cross-venue comparison", minW: 3, minH: 5, defaultW: 4, defaultH: 8 },
   { id: "volatility", label: "Realized volatility", hint: "RV, ATR, Parkinson", minW: 3, minH: 5, defaultW: 4, defaultH: 8 },
   { id: "depthOfMarket", label: "Market depth", hint: "Cumulative liquidity curve", minW: 3, minH: 5, defaultW: 4, defaultH: 8 },
+  { id: "liquidationMap", label: "Liquidation map", hint: "Estimated liquidation levels heatmap (BTCUSDT archive)", minW: 6, minH: 10, defaultW: 12, defaultH: 16, perpOnly: true },
+  { id: "dashboard", label: "Dashboard", hint: "Trading journal: plan on the chart, confirm, record", minW: 6, minH: 10, defaultW: 12, defaultH: 16 },
 ];
 
 export const PANEL_SPEC: Record<GridPanelId, GridPanelSpec> = Object.fromEntries(

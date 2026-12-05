@@ -253,6 +253,12 @@ export interface MinuteBucket {
   liqQty: number;
   liqVenueUSD: Map<Venue, number>;
   largestLiq: NormalizedLiquidation | null;
+  /**
+   * The minute's liquidations one by one, for the research archive; null when
+   * not all of them were seen (a minute restored from saved state). Kept in
+   * memory only, not in the saved state.
+   */
+  liqList: NormalizedLiquidation[] | null;
   bigCount: number;
   bigBuyUSD: number;
   bigSellUSD: number;
@@ -286,6 +292,7 @@ function emptyBucket(start: number): MinuteBucket {
     liqQty: 0,
     liqVenueUSD: new Map(),
     largestLiq: null,
+    liqList: [],
     bigCount: 0,
     bigBuyUSD: 0,
     bigSellUSD: 0,
@@ -431,6 +438,7 @@ export class MinuteFlow {
     b.liqQty += liquidation.quantity;
     b.liqVenueUSD.set(liquidation.venue, (b.liqVenueUSD.get(liquidation.venue) ?? 0) + usd);
     if (!b.largestLiq || usd > usdOf(b.largestLiq)) b.largestLiq = liquidation;
+    b.liqList?.push(liquidation);
   }
 
   /** The feed was live at `now` (called by the exporter's clock while venues are reporting). */
@@ -501,6 +509,7 @@ export class MinuteFlow {
       if (!m || typeof m.start !== "number" || m.start % MINUTE_MS !== 0) continue;
       if (m.start < now - RETAIN_MS || m.start > now || this.buckets.has(m.start)) continue;
       const b = emptyBucket(m.start);
+      b.liqList = null; // its liquidations one by one were not saved
       b.covered = m.covered === true;
       b.open = typeof m.open === "number" ? m.open : null;
       b.openTime = numberOr(m.openTime, Infinity);

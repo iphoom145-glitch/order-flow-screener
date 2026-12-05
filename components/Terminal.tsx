@@ -4,6 +4,7 @@ import React, { useEffect, useLayoutEffect } from "react";
 import { useMarketData } from "@/hooks/useMarketData";
 import { useAlerts } from "@/hooks/useAlerts";
 import { useOrderflowExporter } from "@/hooks/useOrderflowExporter";
+import { useCandleHistory } from "@/hooks/useCandleHistory";
 import { useAlertStore } from "@/lib/store/alertStore";
 import AlertToasts from "@/components/AlertToasts";
 import ReplayBar from "@/components/ReplayBar";
@@ -24,6 +25,8 @@ import CVDPanel from "@/components/CVDPanel";
 import VolumeZScorePanel from "@/components/VolumeZScorePanel";
 import VolatilityPanel from "@/components/VolatilityPanel";
 import LiquidationsPanel from "@/components/LiquidationsPanel";
+import LiquidationMap from "@/components/LiquidationMap";
+import DashboardTab from "@/components/dashboard/DashboardTab";
 import OpenInterestPanel from "@/components/OpenInterestPanel";
 import VenuesPanel from "@/components/VenuesPanel";
 import GlobalTooltip from "@/components/GlobalTooltip";
@@ -64,6 +67,7 @@ function SessionTerminal() {
   useMarketData();
   useAlerts();
   useOrderflowExporter();
+  useCandleHistory();
 
   const panels = useUIStore((s) => s.panels);
   const theme = useUIStore((s) => s.theme);
@@ -83,6 +87,7 @@ function SessionTerminal() {
 
   const layoutMode = useLayoutStore((s) => s.mode);
   const view = useUIStore((s) => s.view);
+  const toolProfile = useUIStore((s) => s.toolProfile);
 
   useLayoutEffect(() => {
     applyTheme(theme);
@@ -115,7 +120,7 @@ function SessionTerminal() {
       <div className="workspace">
         <div className="workspace-main">
           <div className="chart-area">
-            <FootprintChart />
+            {toolProfile === "liquidation-map" ? <LiquidationMap /> : toolProfile === "dashboard" ? <DashboardTab /> : <FootprintChart />}
           </div>
           {studies.length > 0 && studiesCollapsed && (
             // Folded: one quiet bar that names what is inside, so the chart keeps the room.

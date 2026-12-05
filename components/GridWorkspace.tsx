@@ -16,6 +16,8 @@ import VolatilityPanel from "@/components/VolatilityPanel";
 import LiquidationsPanel from "@/components/LiquidationsPanel";
 import OpenInterestPanel from "@/components/OpenInterestPanel";
 import VenuesPanel from "@/components/VenuesPanel";
+import LiquidationMap from "@/components/LiquidationMap";
+import DashboardTab from "@/components/dashboard/DashboardTab";
 import { Icon } from "@/components/ui/Icons";
 import { Menu } from "@/components/ui/Primitives";
 
@@ -31,6 +33,8 @@ const COMPONENTS: Record<GridPanelId, React.ComponentType> = {
   venues: VenuesPanel,
   volatility: VolatilityPanel,
   depthOfMarket: DepthOfMarket,
+  liquidationMap: LiquidationMap,
+  dashboard: DashboardTab,
 };
 
 const GAP = 8;

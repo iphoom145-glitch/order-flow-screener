@@ -23,10 +23,11 @@ ENV NODE_ENV=production
 ENV ORDERFLOW_EXPORT_DIR=/export
 ENV ORDERFLOW_EXPORT_SYMBOL=BTCUSDT
 ENV ORDERFLOW_STATE_DIR=/state
+ENV ORDERFLOW_CHART_DIR=/state/chart
 
 COPY --from=builder /app/dist/orderflow-exporter.cjs ./orderflow-exporter.cjs
 
-RUN mkdir -p /export /state && chown node:node /export /state
+RUN mkdir -p /export /state /archive && chown node:node /export /state /archive
 USER node
 STOPSIGNAL SIGTERM
 

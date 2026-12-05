@@ -306,7 +306,10 @@ volatility study.
 
 Forced closes from the venues that publish a public liquidation stream:
 Binance, Bybit, OKX, Deribit, Gate and Kraken. Bitget, Hyperliquid, KuCoin and
-HTX do not publish one, and the panel lists them as having no feed.
+HTX do not publish one, and the panel lists them as having no feed. Binance
+sends at most one liquidation a second per symbol, and Deribit's public trade
+feed leaves out its liquidation flag in practice, so both report less than
+happened.
 
 - Long liquidations (forced sells) above the zero line, short liquidations
   (forced buys) below, in quote notional per 15s / 1m / 5m bucket
@@ -331,6 +334,58 @@ would be liquidated, so the levels are modelled from Binance USD-M history
 - Footer: the largest short cluster above price, the largest long cluster below
   and which side has more waiting. Coins without a Binance perpetual show a
   notice instead
+
+### Liquidation map (Liq Map tab)
+
+A heatmap of estimated liquidation levels for BTCUSDT (time × price): where
+leveraged positions opened over the last days would be force-closed. It reads
+the exporter's research archive (`ORDERFLOW_ARCHIVE_DIR`, see the export
+section), so it opens with up to 10 days of history and adds each minute about
+25 seconds after it closes. Unlike the panel's Heatmap view above, which models
+Binance alone from its REST history, it covers all ten perpetual venues and lets
+you pick which ones count.
+
+- Model (`lib/liqmap/model.ts`): open interest is compared over 15-minute steps
+  (5 / 60 in Display). A rise is new positions at the step's VWAP, split long /
+  short by the taker buy share and spread over 10×, 25×, 50× and 100×; a long
+  is liquidated at entry × (1 − 1/L + 0.5%), a short at entry × (1 + 1/L − 0.5%).
+  A level is removed once the price trades through it; a fall in open interest
+  shrinks every level by the same fraction. It is an estimate, not real orders.
+- Sources: All perps, or any set of venues, each through its share of open
+  interest. Venues without a liquidation feed still have a map, but no dots.
+- Candles, the last price, dots for the liquidations the feeds reported (one by
+  one from 2026-11-30 on), key levels above and below the price, totals, and a
+  tooltip with the cells around the pointer. Drag to pan, wheel to zoom time
+  (Shift or over the price axis: price), double-click to reset.
+- On the archive's first week, how much the price swept the model's levels
+  each hour followed the reported liquidations (correlation 0.81) no better
+  than the hour's price range did (0.84): read it as a map, not a signal.
+
+### Dashboard tab: trading journal
+
+The Dashboard workspace has sub-tabs; Journal is the first.
+
+- Chart window: the terminal's own candles for the symbol, venues and timeframe
+  chosen in the top bar (for BTCUSDT All perps that includes the exporter's
+  recorded history; other markets start from when the page opened). Press
+  Long or Short, click where you enter, then drag the stop and target lines, or
+  drag inside the box to move the whole position. Wheel zooms, drag pans,
+  double-click resets, Esc cancels placing.
+- Review & save opens the edit window with every number taken from the chart:
+  entry, stop, target, entry time, and the size from the account, risk % (or
+  risk $) and fee per side. Qty = risk ÷ stop distance; it shows R:R, notional,
+  and the money at target and at stop. Add the setup, tags, emotion, rating and
+  notes; nothing is saved until Confirm & save. A snapshot of the chart is
+  kept with the trade.
+- Clicking a saved trade opens the same window: set the exit price (status
+  becomes Win / Loss / Breakeven, exit time defaults to now) to get the result
+  in R and money after fees, or delete it. The list filters All / Planned &
+  open / Closed and sums closed trades: win rate, average and total R, PnL,
+  profit factor.
+- Storage: `ORDERFLOW_JOURNAL_DIR` (Docker: `ORDERFLOW_JOURNAL_HOST_DIR`,
+  default `Z:/Data/journal`, mounted writable into the dashboard):
+  `trades.json`, `trades.prev.json` (the file before the last save) and
+  `images/<id>.png`. Without it the tab says the journal is not set up.
 
 ### Open interest, funding and basis (perpetuals)
 
@@ -733,8 +788,9 @@ docker compose down                   # stop it
 
 - It writes to `Z:/Daily brief/orderflow`; set `ORDERFLOW_HOST_DIR` to use
   another folder on the host.
-- `restart: unless-stopped` brings it back after a crash and whenever Docker
-  starts; it also exits (and is restarted) when nothing has been written for
+- `restart: always` brings it back after a crash and whenever Docker starts,
+  also after a Docker Desktop update stopped it (`unless-stopped` would leave it
+  stopped then); it also exits (and is restarted) when nothing has been written for
   five minutes. The health check turns unhealthy when the file is older than
   three minutes.
 - For it to come back after a reboot, Docker Desktop has to start with
@@ -743,11 +799,64 @@ docker compose down                   # stop it
 - While the service runs it owns the file: a dashboard open in a browser
   stands by, and takes over about three minutes after the service stops.
 - An optional dashboard at <http://localhost:3000>, with its own exporter
-  turned off: `docker compose --profile dashboard up -d --build`.
+  turned off: `docker compose --profile dashboard up -d --build`. It also has
+  `restart: always`; a plain `docker compose down` leaves it running, and
+  `docker compose down dashboard` stops it.
 - Its recorded history (25 hours of minutes and recent events) is saved in the
   `orderflow-state` volume after every export, so a restart, an update
   (`up -d --build`) or a crash carries on; the minutes while it was stopped are
   missing (`coverageMin`). `docker compose down -v` deletes the history.
+- It also records the chart's finished 1m footprint candles (BTCUSDT, all
+  perpetual venues) in the same volume, one file per day, and deletes days
+  older than `ORDERFLOW_CHART_DAYS` (7). The dashboard loads them through
+  `GET /api/chart-history`, so a reload, a hidden tab or a closed browser keeps
+  the chart on every timeframe; the page also remembers its last view (symbol,
+  venues, timeframe), so a reload opens it again. The chart still holds at most 500 candles
+  (about 8 hours at 1m); minutes while the exporter was stopped are missing.
+- For research it keeps everything, nothing deleted, in `ORDERFLOW_ARCHIVE_HOST_DIR`
+  (default `Z:/Data/raw/central/orderflow`), one JSON line per minute and a file per
+  UTC day:
+  - `chart/BTCUSDT/bfa51627-t10/<day>.jsonl`: the same finished 1m footprint
+    candles (`bfa51627` is the set of 10 perpetual venues, `t10` the $10 price
+    step). A minute amended by late prints appears twice: keep its last full copy
+    (a copy with `p: 1` started while the exporter was connecting).
+  - `flow/BTCUSDT/<day>.jsonl` (`v: 1`): executed volume and delta in BTC and USD,
+    prints of $100K or more, liquidations (long and short, by venue, the largest)
+    and open interest for the minute; `state`, sampled about 15 s after it closed:
+    prices, open interest and funding by venue, basis, book depth and walls,
+    venues; and the minute's `events`. Minutes written while catching up after a
+    restart (known only from the saved history) have `state: null`; `p: 1` marks
+    a minute the exporter was stopped or connecting for part of. After a restart
+    it carries on after the last line, so nothing is repeated or skipped while the
+    saved history still holds the minutes (25 hours). From 2026-11-30, `liqs`
+    lists the minute's liquidations one by one (`tMs`, `venue`, `side`, `price`,
+    `usd`, `qtyBase`); it is absent on minutes from before a restart, whose list
+    was not kept.
+  - About 3 MB a day of candles and 5 to 9 MB of flow, more when the market is
+    busy (some 4 GB a year); gzip shrinks a finished day 3 to 6 times. Reading it
+    in Python:
+
+    ```python
+    import glob, json
+    import pandas as pd
+
+    def read_jsonl(pattern):
+        rows = []
+        for path in sorted(glob.glob(pattern)):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        rows.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        pass  # a line a crash cut short
+        return pd.DataFrame(rows)
+
+    root = r"Z:\Data\raw\central\orderflow"
+    flow = read_jsonl(root + r"\flow\BTCUSDT\*.jsonl").drop_duplicates("t", keep="last")
+    candles = read_jsonl(root + r"\chart\BTCUSDT\bfa51627-t10\*.jsonl")
+    candles["full"] = candles["p"].isna() if "p" in candles else True
+    candles = candles.reset_index().sort_values(["t", "full", "index"]).drop_duplicates("t", keep="last")
+    ```
 
 Run it without Docker: `npm run build:exporter && npm run start:exporter`.
 

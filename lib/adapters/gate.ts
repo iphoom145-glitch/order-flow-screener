@@ -133,9 +133,12 @@ export class GateFuturesAdapter extends GateAdapter {
       }
     } else if (msg.channel === "futures.public_liquidates" && msg.event === "update") {
       // A liquidation is a forced close: negative size sells, i.e. a long was liquidated.
-      for (const l of msg.result as Array<{ contract: string; price: number | string; size: number; time_ms: number }>) {
+      // The live feed puts the time (ms) in `time`; `time_ms` is kept for the format the docs once showed.
+      for (const l of msg.result as Array<{ contract: string; price: number | string; size: number; time?: number; time_ms?: number }>) {
         if (l.contract !== this.symbol) continue;
-        this.emitLiquidation({ id: `gtl-${l.contract}-${l.time_ms}-${l.size}`, symbol: l.contract, timestamp: l.time_ms, price: Number(l.price), quantity: Math.abs(l.size) * this.multiplier, side: l.size < 0 ? "long" : "short" });
+        const raw = Number(l.time ?? l.time_ms);
+        const timestamp = raw > 0 && raw < 1e12 ? raw * 1000 : raw;
+        this.emitLiquidation({ id: `gtl-${l.contract}-${timestamp}-${l.size}`, symbol: l.contract, timestamp, price: Number(l.price), quantity: Math.abs(l.size) * this.multiplier, side: l.size < 0 ? "long" : "short" });
       }
     }
   }

@@ -25,6 +25,18 @@ export const PROFILE_PANELS: Record<ToolProfile, PanelVisibility> = {
     timeSales: true, cvd: false, volumeZ: true, volatility: true, depthOfMarket: false,
     liquidations: false, openInterest: true, venues: false,
   },
+  // The liquidation map takes the whole workspace; its own side panel lists the key levels.
+  "liquidation-map": {
+    footprint: false, volumeProfile: false, heatmap: false, orderBook: false, obi: false,
+    timeSales: false, cvd: false, volumeZ: false, volatility: false, depthOfMarket: false,
+    liquidations: false, openInterest: false, venues: false,
+  },
+  // The dashboard (journal and more) takes the whole workspace too.
+  dashboard: {
+    footprint: false, volumeProfile: false, heatmap: false, orderBook: false, obi: false,
+    timeSales: false, cvd: false, volumeZ: false, volatility: false, depthOfMarket: false,
+    liquidations: false, openInterest: false, venues: false,
+  },
 };
 
 export type FootprintMode = "bidask" | "delta" | "volume";

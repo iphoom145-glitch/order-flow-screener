@@ -10,7 +10,7 @@
 
 import type { WebsocketClient, WSTopic } from "@siebly/kraken-api";
 import { num } from "./base";
-import { emitBook } from "./book";
+import { emitBook, emitSortedBook, SortedPrices } from "./book";
 import { quietLogger, SieblyAdapter, type AckResult, type SieblyEventNames } from "./siebly";
 import type { Venue } from "@/lib/types/market";
 
@@ -88,6 +88,11 @@ export class KrakenFuturesAdapter extends KrakenAdapter {
   readonly venue: Venue = "kraken-futures";
   protected readonly wsKey = "derivativesPublicV1";
   private lastSeq = -1;
+  // The book feed sends one level per message (~900 a second for BTC, ~1,500
+  // levels a side), so each side's prices are kept in order as levels change
+  // instead of sorting the whole side for every message.
+  private readonly bidOrder = new SortedPrices(true);
+  private readonly askOrder = new SortedPrices(false);
 
   constructor(symbol: string) { super(krakenSymbol(symbol, true)); }
 
@@ -117,7 +122,28 @@ export class KrakenFuturesAdapter extends KrakenAdapter {
     return null;
   }
 
-  protected onBookReset(): void { this.lastSeq = -1; }
+  protected onBookReset(): void {
+    this.lastSeq = -1;
+    this.bidOrder.clear();
+    this.askOrder.clear();
+  }
+
+  /** Apply one level from the delta feed; a qty of 0 removes it. */
+  private setLevel(bid: boolean, price: number, qty: number): void {
+    if (!Number.isFinite(price)) return;
+    const side = bid ? this.bids : this.asks;
+    const order = bid ? this.bidOrder : this.askOrder;
+    if (qty > 0) {
+      if (!side.has(price)) order.add(price);
+      side.set(price, qty);
+    } else if (side.delete(price)) {
+      order.remove(price);
+    }
+  }
+
+  private emitSorted(): void {
+    emitSortedBook(this, this.bids, this.bidOrder, this.asks, this.askOrder, (b) => this.emitOrderBook(b));
+  }
 
   protected handleMessage(raw: unknown): void {
     const msg = raw as Record<string, unknown> & { feed?: string; product_id?: string };
@@ -136,9 +162,11 @@ export class KrakenFuturesAdapter extends KrakenAdapter {
       this.asks.clear();
       for (const { price, qty } of book.bids ?? []) if (qty > 0) this.bids.set(price, qty);
       for (const { price, qty } of book.asks ?? []) if (qty > 0) this.asks.set(price, qty);
+      this.bidOrder.reset(this.bids.keys());
+      this.askOrder.reset(this.asks.keys());
       this.lastSeq = book.seq;
       this.awaitingSnapshot = false;
-      emitBook(this, this.bids, this.asks, (b) => this.emitOrderBook(b));
+      this.emitSorted();
     } else if (msg.feed === "book") {
       if (this.awaitingSnapshot) return;
       const u = msg as unknown as { seq: number; side: "buy" | "sell"; price: number; qty: number };
@@ -147,10 +175,8 @@ export class KrakenFuturesAdapter extends KrakenAdapter {
         return;
       }
       this.lastSeq = u.seq;
-      const side = u.side === "buy" ? this.bids : this.asks;
-      if (u.qty > 0) side.set(u.price, u.qty);
-      else side.delete(u.price);
-      emitBook(this, this.bids, this.asks, (b) => this.emitOrderBook(b));
+      this.setLevel(u.side === "buy", u.price, u.qty);
+      this.emitSorted();
     } else if (msg.feed === "ticker") {
       // Kraken funds hourly; relative_funding_rate is the rate for that hour.
       this.emitDerivatives({

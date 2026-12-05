@@ -32,6 +32,8 @@ const PROFILES: { value: ToolProfile; label: string; title: string }[] = [
   { value: "order-flow", label: "Order Flow", title: "Footprint, tape, CVD and volume z-score" },
   { value: "liquidity", label: "Liquidity", title: "Order book, depth, imbalance and traded-volume heatmap" },
   { value: "volatility", label: "Volatility", title: "Realized volatility, volume z-score and tape" },
+  { value: "liquidation-map", label: "Liq Map", title: "Estimated liquidation levels heatmap (BTCUSDT, from the exporter's archive)" },
+  { value: "dashboard", label: "Dashboard", title: "Trading journal: plan on the chart, confirm, record" },
 ];
 const VENUES: Record<"perpetual" | "spot", { value: Venue; label: string }[]> = {
   perpetual: [
