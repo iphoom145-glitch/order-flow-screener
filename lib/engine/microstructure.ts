@@ -20,25 +20,46 @@ export interface MicroEvent {
   start: number; // when it began
   volume: number; // aggressive volume traded into the level (base units)
   notional: number;
-  venue?: Venue; // icebergs are per venue
-  /** Absorption: level volume ÷ average window volume. Iceberg: traded ÷ displayed size. */
+  venue?: Venue; // the venue the pattern was seen on
+  /** Absorption: zone volume ÷ the venue's average window volume. Iceberg: traded ÷ displayed size. */
   ratio: number;
+  /** Absorption: the price zone that held, when wider than one tick. */
+  zone?: { low: number; high: number };
 }
 
 let nextId = 0;
 const id = (kind: MicroKind) => `${kind}-${++nextId}`;
 
 // ─── Absorption ─────────────────────────────────────────────────
+// Each venue is watched on its own: a resting order sits on one book, and
+// mixing venues mixes their prices (USD-quoted Deribit and Kraken trade some
+// $60–75 below the USDT venues when markets are stressed, which alone breaks
+// "price held"). The price zone that has to hold widens with the venue's
+// recent 10-second ranges, so the test means the same thing in a calm market
+// (one tick) and in a fast one, where a single tick rarely takes a whole
+// window's volume.
 export interface AbsorptionOptions {
   windowMs: number;
-  /** Level volume must reach this multiple of the average window's total volume. */
+  /** Zone volume must reach this multiple of the venue's average window volume. */
   minRatio: number;
   /** ...and this share of the window's volume on that aggressor side. */
   minShare: number;
-  /** Price may trade at most this many ticks through the level. */
+  /** Price may trade at most this many zones through the level. */
   slackTicks: number;
-  /** Average window volume needs this many prior windows. */
+  /** Average window volume needs this many prior windows (per venue). */
   warmupWindows: number;
+  /** At least this many aggressive prints into the zone: one big print is not absorption. */
+  minPrints: number;
+  /** A zone spans the median range of the venue's recent windows divided by this, at least one tick. */
+  zoneDivisor: number;
+  /** ...and at most this many ticks. */
+  maxZoneTicks: number;
+  /**
+   * Zone volume must also reach this share of the whole market's average
+   * window (all venues together), so a thin venue's own "absorption" of a
+   * few coins does not count. No effect when one venue is shown.
+   */
+  minMarketShare: number;
 }
 
 export const DEFAULT_ABSORPTION: AbsorptionOptions = {
@@ -47,82 +68,177 @@ export const DEFAULT_ABSORPTION: AbsorptionOptions = {
   minShare: 0.5,
   slackTicks: 1,
   warmupWindows: 6,
+  minPrints: 3,
+  zoneDivisor: 4,
+  maxZoneTicks: 20,
+  minMarketShare: 0.1,
 };
+
+/** Recent windows kept per venue for the average volume and the typical range. */
+const HISTORY_WINDOWS = 30;
 
 interface Window {
   start: number;
   buy: Map<number, number>; // tick index -> aggressive buy volume
   sell: Map<number, number>;
+  buyPrints: Map<number, number>; // tick index -> number of aggressive buy prints
+  sellPrints: Map<number, number>;
   buyTotal: number;
   sellTotal: number;
   high: number; // tick index
   low: number;
   close: number;
-  closePrice: number;
+}
+
+interface VenueState {
+  window: Window | null;
+  totals: number[];
+  ranges: number[];
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 export class AbsorptionDetector {
-  private window: Window | null = null;
-  private totals: number[] = [];
+  private venues = new Map<Venue, VenueState>();
+  /** All venues' volume per window, for minMarketShare. */
+  private market = { start: -Infinity, total: 0, totals: [] as number[] };
 
   constructor(private tick: number, private readonly options: AbsorptionOptions = DEFAULT_ABSORPTION) {}
 
   setTick(tick: number): void {
     if (tick === this.tick) return;
     this.tick = tick;
-    this.window = null;
-    this.totals = [];
+    this.venues.clear();
+    this.market = { start: -Infinity, total: 0, totals: [] };
   }
 
-  /** Feed one trade; returns any absorption confirmed by a window that just closed. */
+  private marketAverage(): number {
+    const totals = this.market.totals;
+    return totals.length >= this.options.warmupWindows ? totals.reduce((a, b) => a + b, 0) / totals.length : 0;
+  }
+
+  /** Zone width in ticks for a venue, from the ranges of its recent windows. */
+  private zoneTicks(state: VenueState): number {
+    if (state.ranges.length < this.options.warmupWindows) return 1;
+    const ticks = Math.round(median(state.ranges) / this.options.zoneDivisor);
+    return Math.min(this.options.maxZoneTicks, Math.max(1, ticks));
+  }
+
+  /** Feed one trade; returns any absorption confirmed by a window that just closed on its venue. */
   onTrade(trade: NormalizedTrade): MicroEvent[] {
     if (!(this.tick > 0)) return [];
-    const start = Math.floor(trade.timestamp / this.options.windowMs) * this.options.windowMs;
-    let events: MicroEvent[] = [];
-    if (this.window && start > this.window.start) {
-      events = this.close(this.window);
-      this.window = null;
+    let state = this.venues.get(trade.venue);
+    if (!state) {
+      state = { window: null, totals: [], ranges: [] };
+      this.venues.set(trade.venue, state);
     }
-    // A late print from a slower venue folds into the open window.
-    if (!this.window) this.window = { start, buy: new Map(), sell: new Map(), buyTotal: 0, sellTotal: 0, high: -Infinity, low: Infinity, close: 0, closePrice: 0 };
-    const w = this.window;
+    const start = Math.floor(trade.timestamp / this.options.windowMs) * this.options.windowMs;
+    if (start > this.market.start) {
+      if (this.market.start > -Infinity) {
+        this.market.totals.push(this.market.total);
+        if (this.market.totals.length > HISTORY_WINDOWS) this.market.totals.shift();
+      }
+      this.market.start = start;
+      this.market.total = 0;
+    }
+    this.market.total += trade.quantity;
+    let events: MicroEvent[] = [];
+    if (state.window && start > state.window.start) {
+      events = this.close(trade.venue, state, state.window);
+      state.window = null;
+    }
+    // A late print folds into the venue's open window.
+    if (!state.window) {
+      state.window = { start, buy: new Map(), sell: new Map(), buyPrints: new Map(), sellPrints: new Map(), buyTotal: 0, sellTotal: 0, high: -Infinity, low: Infinity, close: 0 };
+    }
+    const w = state.window;
     const index = Math.round(trade.price / this.tick);
-    const side = trade.side === "buy" ? w.buy : w.sell;
+    const buy = trade.side === "buy";
+    const side = buy ? w.buy : w.sell;
+    const prints = buy ? w.buyPrints : w.sellPrints;
     side.set(index, (side.get(index) ?? 0) + trade.quantity);
-    if (trade.side === "buy") w.buyTotal += trade.quantity;
+    prints.set(index, (prints.get(index) ?? 0) + 1);
+    if (buy) w.buyTotal += trade.quantity;
     else w.sellTotal += trade.quantity;
     w.high = Math.max(w.high, index);
     w.low = Math.min(w.low, index);
     w.close = index;
-    w.closePrice = trade.price;
     return events;
   }
 
-  private close(w: Window): MicroEvent[] {
+  /**
+   * The run of traded ticks no wider than `zone` with the most volume on one
+   * side: its lowest and highest traded tick, volume, prints and busiest tick.
+   */
+  private static bestZone(volumes: Map<number, number>, prints: Map<number, number>, zone: number) {
+    const ticks = [...volumes.keys()].sort((a, b) => a - b);
+    let best: { low: number; high: number; volume: number; prints: number; peak: number } | null = null;
+    let lo = 0;
+    let volume = 0;
+    let count = 0;
+    // Every run of ticks [ticks[lo], ticks[hi]] no wider than the zone, as a sliding window.
+    for (let hi = 0; hi < ticks.length; hi++) {
+      volume += volumes.get(ticks[hi]) ?? 0;
+      count += prints.get(ticks[hi]) ?? 0;
+      while (ticks[hi] - ticks[lo] >= zone) {
+        volume -= volumes.get(ticks[lo]) ?? 0;
+        count -= prints.get(ticks[lo]) ?? 0;
+        lo++;
+      }
+      if (!best || volume > best.volume) {
+        let peak = ticks[lo];
+        for (let k = lo; k <= hi; k++) if ((volumes.get(ticks[k]) ?? 0) > (volumes.get(peak) ?? 0)) peak = ticks[k];
+        best = { low: ticks[lo], high: ticks[hi], volume, prints: count, peak };
+      }
+    }
+    return best;
+  }
+
+  private close(venue: Venue, state: VenueState, w: Window): MicroEvent[] {
     const total = w.buyTotal + w.sellTotal;
-    const prior = this.totals;
-    const ready = prior.length >= this.options.warmupWindows;
-    const average = ready ? prior.reduce((a, b) => a + b, 0) / prior.length : 0;
-    prior.push(total);
-    if (prior.length > 30) prior.shift();
+    const ready = state.totals.length >= this.options.warmupWindows;
+    const average = ready ? state.totals.reduce((a, b) => a + b, 0) / state.totals.length : 0;
+    const zone = this.zoneTicks(state);
+    state.totals.push(total);
+    state.ranges.push(w.high - w.low);
+    if (state.totals.length > HISTORY_WINDOWS) state.totals.shift();
+    if (state.ranges.length > HISTORY_WINDOWS) state.ranges.shift();
     if (!ready || average <= 0) return [];
 
     const out: MicroEvent[] = [];
-    const { minRatio, minShare, slackTicks } = this.options;
+    const { minRatio, minShare, minPrints } = this.options;
+    const floor = Math.max(average * minRatio, this.options.minMarketShare * this.marketAverage());
+    const slack = this.options.slackTicks * zone;
     const end = w.start + this.options.windowMs;
-    // Sellers hitting one bid price while price holds at or above it.
-    for (const [index, volume] of w.sell) {
-      if (volume < average * minRatio || volume < w.sellTotal * minShare) continue;
-      if (w.low < index - slackTicks || w.close < index) continue;
-      const price = index * this.tick;
-      out.push({ id: id("absorption"), kind: "absorption", side: "bid", price, time: end, start: w.start, volume, notional: volume * price, ratio: volume / average });
+    const event = (side: "bid" | "ask", low: number, high: number, volume: number, peak: number): MicroEvent => {
+      const price = peak * this.tick;
+      return {
+        id: id("absorption"),
+        kind: "absorption",
+        side,
+        price,
+        time: end,
+        start: w.start,
+        volume,
+        notional: volume * price,
+        venue,
+        ratio: volume / average,
+        ...(high > low ? { zone: { low: low * this.tick, high: high * this.tick } } : {}),
+      };
+    };
+    // Sellers hitting one bid zone while price holds at or above its lowest print.
+    const bid = AbsorptionDetector.bestZone(w.sell, w.sellPrints, zone);
+    if (bid && bid.volume >= floor && bid.volume >= w.sellTotal * minShare && bid.prints >= minPrints) {
+      if (w.low >= bid.low - slack && w.close >= bid.low) out.push(event("bid", bid.low, bid.high, bid.volume, bid.peak));
     }
-    // Buyers lifting one offer while price holds at or below it.
-    for (const [index, volume] of w.buy) {
-      if (volume < average * minRatio || volume < w.buyTotal * minShare) continue;
-      if (w.high > index + slackTicks || w.close > index) continue;
-      const price = index * this.tick;
-      out.push({ id: id("absorption"), kind: "absorption", side: "ask", price, time: end, start: w.start, volume, notional: volume * price, ratio: volume / average });
+    // Buyers lifting one offer zone while price holds at or below its highest print.
+    const ask = AbsorptionDetector.bestZone(w.buy, w.buyPrints, zone);
+    if (ask && ask.volume >= floor && ask.volume >= w.buyTotal * minShare && ask.prints >= minPrints) {
+      if (w.high <= ask.high + slack && w.close <= ask.high) out.push(event("ask", ask.low, ask.high, ask.volume, ask.peak));
     }
     return out;
   }

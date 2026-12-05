@@ -168,11 +168,18 @@ Recordings store these snapshots, so a replayed heatmap matches the live one.
 Heuristic markers on the footprint (Indicators → Microstructure), also
 available as alert rules:
 
-- **Absorption** (outlined band with an `ABS` tag): in a 10-second window,
-  aggressive volume at one price reached at least an average window's total
-  volume and half of that side's flow, while price did not trade more than one
-  tick through the level. Green: the bid held against selling; red: the offer
-  held against buying
+- **Absorption** (outlined band with an `ABS` tag): on one venue, in a
+  10-second window, aggressive volume at one price zone reached at least that
+  venue's average window volume, half of that side's flow and 10% of the whole
+  market's average window, in 3 or more prints, while price did not trade more
+  than one zone through it. Green: the bid held against selling; red: the offer
+  held against buying. A zone is one tick in a calm market and widens with the
+  venue's recent 10-second ranges (a quarter of their median); the band and the
+  tooltip show it. Venues are watched apart because USD-quoted Deribit and
+  Kraken trade some $60–75 below the USDT venues under stress. Upstream's rule
+  (all venues in one window, one tick) found none from 2026-12-03 to 12-05, when
+  10-second ranges reached $120–180; on the same live feed this one found three
+  in five minutes
 - **Iceberg** (ice-blue diamond): on one venue's book, more than 1.5× a
   level's displayed size traded against it, at least 10× the average print,
   and the level refilled to at least half its size

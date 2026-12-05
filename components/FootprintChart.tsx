@@ -470,8 +470,10 @@ export default function FootprintChart() {
           if (ev.kind === "absorption" ? !ind.absorption : !ind.icebergs) continue;
           const ci = candleIndexAt(allCandles, ev.kind === "absorption" ? ev.start : ev.time);
           if (ci < 0) continue;
-          const y = priceY(ev.price);
-          if (y + rowH < plotT || y > plotB) continue;
+          // An absorption zone wider than one tick (fast markets) spans its rows.
+          const y = priceY(ev.kind === "absorption" && ev.zone ? ev.zone.high : ev.price);
+          const bandH = ev.kind === "absorption" && ev.zone ? priceY(ev.zone.low) + rowH - y : rowH;
+          if (y + bandH < plotT || y > plotB) continue;
           const color = ev.side === "bid" ? p.buy : p.sell;
           if (ev.kind === "absorption") {
             const x0 = colX(ci) + 2;
@@ -480,23 +482,23 @@ export default function FootprintChart() {
             ctx.strokeStyle = withAlpha(color, 0.9);
             ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.roundRect(x0, y + 0.5, w, rowH - 1, 3);
+            ctx.roundRect(x0, y + 0.5, w, bandH - 1, 3);
             ctx.fill();
             ctx.stroke();
-            if (rowH >= 10) {
+            if (bandH >= 10) {
               ctx.font = monoFont(7.5, 700);
               const label = "ABS";
               const lw = ctx.measureText(label).width + 6;
               ctx.fillStyle = color;
               ctx.beginPath();
-              ctx.roundRect(x0 - 1, y + rowH / 2 - 5, lw, 10, 3);
+              ctx.roundRect(x0 - 1, y + bandH / 2 - 5, lw, 10, 3);
               ctx.fill();
               ctx.fillStyle = p.light ? "#ffffff" : p.bgBase;
               ctx.textAlign = "left";
-              ctx.fillText(label, x0 + 2, y + rowH / 2 + 0.5);
+              ctx.fillText(label, x0 + 2, y + bandH / 2 + 0.5);
               ctx.font = monoFont(fontSize);
             }
-            hits.push({ x: x0, y, w, h: rowH, event: ev });
+            hits.push({ x: x0, y, w, h: bandH, event: ev });
           } else {
             const { x } = place(ev.time, ev.price, ci);
             const cy = y + rowH / 2;
@@ -834,8 +836,11 @@ export default function FootprintChart() {
         ev.kind === "absorption" ? `Absorption · ${held}` : `Iceberg · ${held}`,
         [
           `Price: ${formatPriceValue(ev.price, decimals)}`,
+          ...(ev.kind === "absorption" && ev.zone
+            ? [`Zone: ${formatPriceValue(ev.zone.low, decimals)} – ${formatPriceValue(ev.zone.high, decimals)} (widened with the venue's recent ranges)`]
+            : []),
           ev.kind === "absorption"
-            ? `Aggressive ${ev.side === "bid" ? "selling" : "buying"} at the level: ${formatCompact(ev.volume, 3)} ($${formatCompact(ev.notional, 1)}), ${ev.ratio.toFixed(1)}× an average 10 s window`
+            ? `Aggressive ${ev.side === "bid" ? "selling" : "buying"} at the level: ${formatCompact(ev.volume, 3)} ($${formatCompact(ev.notional, 1)}), ${ev.ratio.toFixed(1)}× an average 10 s window${ev.venue ? " on this venue" : ""}`
             : `Traded into the level: ${formatCompact(ev.volume, 3)} ($${formatCompact(ev.notional, 1)}), ${ev.ratio.toFixed(1)}× its displayed size`,
           `Window: ${formatClock(ev.start)} – ${formatClock(ev.time)}`,
           ...(ev.venue ? [`Venue: ${VENUE_LABEL[ev.venue] ?? ev.venue}`] : []),
