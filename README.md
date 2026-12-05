@@ -374,10 +374,24 @@ The Dashboard workspace has sub-tabs; Journal is the first.
 
 - Chart window: the terminal's own candles for the symbol, venues and timeframe
   chosen in the top bar (for BTCUSDT All perps that includes the exporter's
-  recorded history; other markets start from when the page opened). Press
-  Long or Short, click where you enter, then drag the stop and target lines, or
-  drag inside the box to move the whole position. Wheel zooms, drag pans,
-  double-click resets, Esc cancels placing.
+  recorded history), with earlier candles from a venue's REST API, so one venue
+  or another market shows its history at once instead of only the candles since
+  the page opened. Press Long or Short, click where you enter, then drag the
+  stop and target lines, or drag inside the box to move the whole position.
+  Wheel zooms, drag pans, double-click resets, Esc cancels placing.
+- History: the server asks the venue for the last 500 candles
+  (`GET /api/klines?venue=&symbol=&timeframe=&limit=`, up to 1000; open, high,
+  low and close only, no volume or footprint; an answer is reused for 10
+  seconds). Binance stands for the chosen set when it is in it, otherwise the
+  first venue with REST candles here: Binance, Bybit and OKX (perpetual and
+  spot), Hyperliquid, Bitget, Deribit, Gate, KuCoin, Kraken and HTX. Coinbase
+  and FX have none. The page's own candle wins where both have one, except that
+  for a single venue the venue's finished candle replaces the page's, which
+  misses the trades from before the page opened. Deribit has no 4-hour candles,
+  so 4h is joined from 1-hour ones. The server asks, not the browser, because
+  Deribit, Kraken and KuCoin refuse browser requests. Asked again when the view
+  changes, when the tab shows again and every 5 minutes; the subtitle names the
+  venue the history comes from.
 - Review & save opens the edit window with every number taken from the chart:
   entry, stop, target, entry time, and the size from the account, risk % (or
   risk $) and fee per side. Qty = risk ÷ stop distance; it shows R:R, notional,

@@ -7,11 +7,15 @@ import { niceStep } from "@/lib/chartUtils";
 import { formatCompact, priceDecimals } from "@/lib/format";
 import { timeframeMs, isTimeframe } from "@/lib/history/candleHistory";
 import { positionNumbers, type TradeSide } from "@/lib/journal/types";
+import { mergeBars } from "@/lib/klines/merge";
+import type { KlineHistory } from "@/hooks/useKlineBars";
 
 // ─── Journal chart window ────────────────────────────────────────
 // The terminal's own candles (the symbol, venues and timeframe chosen in
-// the top bar). Long / Short, then a click places the entry; the stop and
-// target lines are dragged into place, or the whole position is moved.
+// the top bar), with the venue's REST candles before them (lib/klines), so a
+// view the exporter does not record still shows its history. Long / Short,
+// then a click places the entry; the stop and target lines are dragged into
+// place, or the whole position is moved.
 
 export interface Draft {
   side: TradeSide;
@@ -65,6 +69,7 @@ export default function JournalChart({
   stopPct,
   rr,
   snapshotRef,
+  history,
 }: {
   draft: Draft | null;
   onDraftChange: (draft: Draft) => void;
@@ -74,19 +79,21 @@ export default function JournalChart({
   stopPct: number;
   rr: number;
   snapshotRef: React.RefObject<(() => string | null) | null>;
+  /** The venue's REST candles (hooks/useKlineBars): the history before, and around, the live ones. */
+  history: KlineHistory;
 }) {
   const candles = useSessionStore((s) => s.candles);
   const current = useSessionStore((s) => s.currentCandle);
   const timeframe = useSessionStore((s) => s.timeframe);
   const tickSize = useSessionStore((s) => s.tickSize);
+  const barMs = isTimeframe(timeframe) ? timeframeMs(timeframe) : 60_000;
   const bars = useMemo<Bar[]>(() => {
     const list = candles.map((c) => ({ t: c.openTime, o: c.open, h: c.high, l: c.low, c: c.close }));
     if (current && (!list.length || current.openTime > list[list.length - 1].t)) {
       list.push({ t: current.openTime, o: current.open, h: current.high, l: current.low, c: current.close });
     }
-    return list;
-  }, [candles, current]);
-  const barMs = isTimeframe(timeframe) ? timeframeMs(timeframe) : 60_000;
+    return mergeBars(history.bars, list, { sameVenue: history.sameVenue, fetchedAt: history.fetchedAt, barMs });
+  }, [candles, current, history, barMs]);
   const lastPrice = bars.length ? bars[bars.length - 1].c : NaN;
   const decimals = priceDecimals(tickSize, Number.isFinite(lastPrice) ? lastPrice : undefined);
   const round = useCallback((p: number) => Math.round(p * 10 ** decimals) / 10 ** decimals, [decimals]);

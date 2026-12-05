@@ -3,6 +3,8 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "@/lib/session/SessionContext";
 import { useJournal, type TradeInput } from "@/hooks/useJournal";
+import { useKlineBars } from "@/hooks/useKlineBars";
+import { KLINE_LABEL } from "@/lib/klines/types";
 import { useJournalSettings, type JournalFilter } from "@/lib/journal/settingsStore";
 import { positionNumbers, STATUS_LABEL, summarizeJournal, tradeResult, type JournalTrade, type TradeSide } from "@/lib/journal/types";
 import { formatCompact } from "@/lib/format";
@@ -43,6 +45,7 @@ export default function JournalView() {
   const timeframe = useSessionStore((s) => s.timeframe);
   const settings = useJournalSettings();
   const journal = useJournal();
+  const history = useKlineBars();
   const riskUSD = (settings.accountUSD * settings.riskPct) / 100;
 
   // A position belongs to the market it was drawn on; another market starts clean.
@@ -114,7 +117,9 @@ export default function JournalView() {
     <div className="journal-view">
       <Panel
         title="Chart"
-        subtitle={`${symbol} · ${timeframe} · ${venue} — from the Order Flow feed`}
+        subtitle={`${symbol} · ${timeframe} · ${venue} — from the Order Flow feed${
+          history.source && history.bars.length ? `, history from ${KLINE_LABEL[history.source]} REST` : ""
+        }`}
         icon={<Icon.Footprint />}
         className="journal-chart-panel"
         bodyClassName="journal-chart-body"
@@ -155,6 +160,7 @@ export default function JournalView() {
           stopPct={settings.stopPct}
           rr={settings.rr}
           snapshotRef={snapshotRef}
+          history={history}
         />
       </Panel>
 
