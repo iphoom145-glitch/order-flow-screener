@@ -64,3 +64,70 @@ export function useJournal() {
 
   return { ...state, reload: load, save, remove };
 }
+
+// ─── Hook: useBinanceSync ────────────────────────────────────────
+// Sync from Binance futures (POST /api/journal/sync): on demand, and every
+// minute while the page is visible. Does nothing when the server has no key.
+
+export interface BinanceSyncState {
+  configured: boolean | null;
+  syncing: boolean;
+  lastSync: number | null;
+  message: string | null;
+  error: string | null;
+}
+
+const SYNC_EVERY_MS = 60_000;
+
+export function useBinanceSync(onSynced: () => void) {
+  const [state, setState] = useState<BinanceSyncState>({ configured: null, syncing: false, lastSync: null, message: null, error: null });
+
+  const sync = useCallback(async () => {
+    setState((s) => ({ ...s, syncing: true }));
+    try {
+      const response = await fetch("/api/journal/sync", { method: "POST", cache: "no-store" });
+      const body = (await response.json().catch(() => ({}))) as {
+        configured?: boolean;
+        error?: string;
+        result?: { added: number; updated: number; linked: number; open: number; lastSync: number };
+      };
+      if (!body.configured) return setState((s) => ({ ...s, configured: false, syncing: false }));
+      if (!response.ok || body.error || !body.result) throw new Error(body.error ?? `HTTP ${response.status}`);
+      const r = body.result;
+      const changed = r.added + r.updated + r.linked;
+      setState({
+        configured: true,
+        syncing: false,
+        lastSync: r.lastSync,
+        error: null,
+        message: changed ? `+${r.added} new · ${r.updated} updated · ${r.linked} linked` : r.open ? `${r.open} open` : "up to date",
+      });
+      if (changed) onSynced();
+    } catch (error) {
+      setState((s) => ({ ...s, syncing: false, error: error instanceof Error ? error.message : String(error) }));
+    }
+  }, [onSynced]);
+
+  useEffect(() => {
+    let stopped = false;
+    void (async () => {
+      const body = (await fetch("/api/journal/sync", { cache: "no-store" }).then((r) => r.json()).catch(() => ({}))) as { configured?: boolean; lastSync?: number | null };
+      if (stopped) return;
+      setState((s) => ({ ...s, configured: Boolean(body.configured), lastSync: body.lastSync ?? null }));
+      if (body.configured) void sync();
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [sync]);
+
+  useEffect(() => {
+    if (!state.configured) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void sync();
+    }, SYNC_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [state.configured, sync]);
+
+  return { ...state, sync };
+}

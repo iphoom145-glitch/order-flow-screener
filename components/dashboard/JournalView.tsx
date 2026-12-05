@@ -2,7 +2,7 @@
 
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { useSessionStore } from "@/lib/session/SessionContext";
-import { useJournal, type TradeInput } from "@/hooks/useJournal";
+import { useBinanceSync, useJournal, type TradeInput } from "@/hooks/useJournal";
 import { useKlineBars } from "@/hooks/useKlineBars";
 import { KLINE_LABEL } from "@/lib/klines/types";
 import { useJournalSettings, type JournalFilter } from "@/lib/journal/settingsStore";
@@ -45,6 +45,7 @@ export default function JournalView() {
   const timeframe = useSessionStore((s) => s.timeframe);
   const settings = useJournalSettings();
   const journal = useJournal();
+  const binance = useBinanceSync(journal.reload);
   const history = useKlineBars();
   const riskUSD = (settings.accountUSD * settings.riskPct) / 100;
 
@@ -170,7 +171,25 @@ export default function JournalView() {
         icon={<Icon.History />}
         className="journal-list-panel"
         bodyClassName="journal-list-body"
-        actions={<Segmented value={settings.filter} onChange={(filter) => settings.update({ filter })} options={FILTERS} ariaLabel="Filter" />}
+        actions={
+          <div className="journal-actions">
+            {binance.configured && (
+              <Button
+                onClick={() => void binance.sync()}
+                disabled={binance.syncing}
+                data-hint={
+                  binance.error
+                    ? `Binance sync failed: ${binance.error}`
+                    : `Read fills from Binance futures (read-only key), every minute while open${binance.lastSync ? ` · last ${when(binance.lastSync)}` : ""}`
+                }
+              >
+                {binance.syncing ? "Syncing…" : binance.error ? "Binance ⚠" : "Sync Binance"}
+              </Button>
+            )}
+            {binance.configured && binance.message && !binance.error && <span className="journal-sync-note">{binance.message}</span>}
+            <Segmented value={settings.filter} onChange={(filter) => settings.update({ filter })} options={FILTERS} ariaLabel="Filter" />
+          </div>
+        }
       >
         <div className="journal-stats">
           <div><span>Closed</span><strong>{summary.closed}</strong></div>

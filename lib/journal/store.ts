@@ -64,7 +64,7 @@ function serialized<T>(job: () => Promise<T>): Promise<T> {
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
 /** A trade as the page sent it, checked; or the reason it is not one. */
-export function checkTrade(input: unknown): { trade: Omit<JournalTrade, "id" | "createdAt" | "updatedAt" | "image"> } | { error: string } {
+export function checkTrade(input: unknown): { trade: Omit<JournalTrade, "id" | "createdAt" | "updatedAt" | "image" | "externalId"> } | { error: string } {
   const t = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const side = t.side === "long" || t.side === "short" ? t.side : null;
   if (!side) return { error: "side must be long or short" };
@@ -147,11 +147,21 @@ export function saveTrade(dir: string, input: unknown, image: Buffer | null, now
       await fs.mkdir(path.join(dir, IMAGES), { recursive: true });
       await fs.writeFile(path.join(dir, IMAGES, imageName), image);
     }
-    const trade: JournalTrade = { ...checked.trade, id: tradeId, createdAt: existing?.createdAt ?? now, updatedAt: now, image: imageName };
+    // The page never sends externalId: an edit keeps the link to the exchange position.
+    const trade: JournalTrade = { ...checked.trade, id: tradeId, createdAt: existing?.createdAt ?? now, updatedAt: now, image: imageName, externalId: existing?.externalId ?? null };
     if (existing) trades[index] = trade;
     else trades.push(trade);
     await writeTrades(dir, trades);
     return trade;
+  });
+}
+
+/** Read, change and write every trade in one go, in turn with the other writes (used by the exchange sync). */
+export function updateTrades<T>(dir: string, change: (trades: JournalTrade[]) => { trades: JournalTrade[]; result: T }): Promise<T> {
+  return serialized(async () => {
+    const { trades, result } = change(await readTrades(dir));
+    await writeTrades(dir, trades);
+    return result;
   });
 }
 

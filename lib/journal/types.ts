@@ -51,6 +51,8 @@ export interface JournalTrade {
   emotion: string;
   /** File name of the chart snapshot in the journal folder, or null. */
   image: string | null;
+  /** The exchange position this trade was synced from, e.g. "bn:BTCUSDT:123456"; set only by a sync. */
+  externalId?: string | null;
 }
 
 export interface PositionNumbers {

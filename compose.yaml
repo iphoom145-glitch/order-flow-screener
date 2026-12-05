@@ -81,6 +81,12 @@ services:
       ORDERFLOW_ARCHIVE_DIR: /archive
       # The trading journal (Dashboard tab): trades.json and chart snapshots.
       ORDERFLOW_JOURNAL_DIR: /journal
+      # Journal sync from Binance futures: a READ-ONLY key, set in .env next to
+      # this file (never committed). Empty = no Sync button.
+      BINANCE_API_KEY: ${BINANCE_API_KEY:-}
+      BINANCE_API_SECRET: ${BINANCE_API_SECRET:-}
+      BINANCE_SYNC_SYMBOLS: ${BINANCE_SYNC_SYMBOLS:-BTCUSDT}
+      BINANCE_SYNC_SINCE: ${BINANCE_SYNC_SINCE:-}
     volumes:
       - orderflow-state:/state:ro
       - "${ORDERFLOW_ARCHIVE_HOST_DIR:-Z:/Data/raw/central/orderflow}:/archive:ro"
